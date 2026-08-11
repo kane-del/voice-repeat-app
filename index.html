@@ -167,7 +167,45 @@
 <script>
 let mediaRecorder, chunks = [], startTime, timerInterval;
 let takes = [];
-let takeId = 0;
+
+const DB_NAME = 'voice-repeat-db';
+const STORE = 'takes';
+let db;
+
+function openDB() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, 1);
+    req.onupgradeneeded = () => {
+      req.result.createObjectStore(STORE, { keyPath: 'id', autoIncrement: true });
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function dbGetAll() {
+  return new Promise((resolve, reject) => {
+    const req = db.transaction(STORE, 'readonly').objectStore(STORE).getAll();
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function dbAdd(record) {
+  return new Promise((resolve, reject) => {
+    const req = db.transaction(STORE, 'readwrite').objectStore(STORE).add(record);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function dbDelete(id) {
+  return new Promise((resolve, reject) => {
+    const req = db.transaction(STORE, 'readwrite').objectStore(STORE).delete(id);
+    req.onsuccess = () => resolve();
+    req.onerror = () => reject(req.error);
+  });
+}
 
 let groupOrder = [];
 let groupPlaying = false;
@@ -210,7 +248,7 @@ async function toggleRecording() {
     mediaRecorder.onstop = () => {
       const blob = new Blob(chunks, { type: mediaRecorder.mimeType || 'audio/webm' });
       const duration = (Date.now() - startTime) / 1000;
-      addTake(blob, duration);
+      addTake(blob, duration).catch(err => console.error(err));
       stream.getTracks().forEach(t => t.stop());
       clearInterval(timerInterval);
       timerEl.textContent = '0:00';
@@ -231,11 +269,10 @@ async function toggleRecording() {
   }
 }
 
-function addTake(blob, duration) {
-  const id = ++takeId;
-  const url = URL.createObjectURL(blob);
+function buildTake(record) {
+  const url = URL.createObjectURL(record.blob);
   const audio = new Audio(url);
-  const take = { id, url, audio, duration, loop: false, playing: false, label: `テイク ${takes.length + 1}` };
+  const take = { id: record.id, url, audio, duration: record.duration, loop: false, playing: false, label: `テイク ${record.id}` };
   takes.unshift(take);
 
   audio.addEventListener('ended', () => {
@@ -245,6 +282,19 @@ function addTake(blob, duration) {
     }
   });
 
+  return take;
+}
+
+async function addTake(blob, duration) {
+  const id = await dbAdd({ blob, duration, createdAt: Date.now() });
+  buildTake({ id, blob, duration });
+  render();
+}
+
+async function loadTakes() {
+  const records = await dbGetAll();
+  records.sort((a, b) => a.id - b.id);
+  records.forEach(buildTake);
   render();
 }
 
@@ -280,6 +330,7 @@ function deleteTake(take) {
     if (groupPlaying) stopGroupPlayback();
     groupOrder.splice(gi, 1);
   }
+  dbDelete(take.id).catch(err => console.error(err));
   render();
 }
 
@@ -400,7 +451,11 @@ function render() {
 }
 
 recBtn.addEventListener('click', toggleRecording);
-render();
+
+openDB().then(d => { db = d; return loadTakes(); }).catch(err => {
+  console.error(err);
+  status.textContent = '保存データの読み込みに失敗しました';
+});
 </script>
 </body>
 </html>
