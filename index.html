@@ -160,6 +160,8 @@
   <div id="status">タップして録音開始</div>
 </div>
 
+<button id="clearAllBtn" style="display:none;background:none;border:none;color:var(--sub);font-size:12px;text-decoration:underline;cursor:pointer;margin-bottom:16px;">🗑 すべての録音を削除</button>
+
 <div class="group-bar" id="groupBar" style="display:none;"></div>
 <div class="list" id="list"></div>
 <div class="empty" id="empty">まだ録音がありません</div>
@@ -218,6 +220,7 @@ const timerEl = document.getElementById('timer');
 const listEl = document.getElementById('list');
 const emptyEl = document.getElementById('empty');
 const groupBarEl = document.getElementById('groupBar');
+const clearAllBtn = document.getElementById('clearAllBtn');
 
 function fmt(sec) {
   const m = Math.floor(sec / 60);
@@ -334,6 +337,20 @@ function deleteTake(take) {
   render();
 }
 
+function clearAllTakes() {
+  if (!takes.length) return;
+  if (!confirm(`${takes.length}件の録音をすべて削除しますか？`)) return;
+  stopGroupPlayback();
+  takes.forEach(t => {
+    t.audio.pause();
+    URL.revokeObjectURL(t.url);
+    dbDelete(t.id).catch(err => console.error(err));
+  });
+  takes = [];
+  groupOrder = [];
+  render();
+}
+
 function toggleSelect(take) {
   const idx = groupOrder.indexOf(take.id);
   if (idx >= 0) {
@@ -412,6 +429,7 @@ function toggleGroupLoop() {
 function render() {
   listEl.innerHTML = '';
   emptyEl.style.display = takes.length ? 'none' : 'block';
+  clearAllBtn.style.display = takes.length ? 'inline' : 'none';
   takes.forEach(take => {
     const row = document.createElement('div');
     const groupPos = groupOrder.indexOf(take.id);
@@ -451,6 +469,7 @@ function render() {
 }
 
 recBtn.addEventListener('click', toggleRecording);
+clearAllBtn.addEventListener('click', clearAllTakes);
 
 openDB().then(d => { db = d; return loadTakes(); }).catch(err => {
   console.error(err);
