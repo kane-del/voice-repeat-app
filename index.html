@@ -112,6 +112,40 @@
   .icon-btn.loop.on { background: var(--accent); }
   .icon-btn.del { background: transparent; color: var(--sub); font-size: 18px; }
 
+  .select-chip {
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    border: 2px solid #3a3f4a;
+    background: transparent;
+    color: var(--sub);
+    font-size: 13px;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .select-chip.on { border-color: var(--accent-2); background: var(--accent-2); color: #06231a; }
+
+  .take.group-active { outline: 2px solid var(--accent-2); }
+
+  .group-bar {
+    width: 100%;
+    max-width: 440px;
+    background: var(--card);
+    border-radius: 14px;
+    padding: 10px 14px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .group-bar .glabel { flex: 1; font-size: 13px; color: var(--sub); }
+  .group-bar .icon-btn.play { background: var(--accent); }
+  .group-bar .icon-btn.play.playing { background: var(--accent-2); color: #06231a; }
+
   .empty { color: var(--sub); font-size: 13px; text-align: center; margin-top: 20px; }
 </style>
 </head>
@@ -126,6 +160,7 @@
   <div id="status">タップして録音開始</div>
 </div>
 
+<div class="group-bar" id="groupBar" style="display:none;"></div>
 <div class="list" id="list"></div>
 <div class="empty" id="empty">まだ録音がありません</div>
 
@@ -134,11 +169,17 @@ let mediaRecorder, chunks = [], startTime, timerInterval;
 let takes = [];
 let takeId = 0;
 
+let groupOrder = [];
+let groupPlaying = false;
+let groupLoop = false;
+let groupIndex = 0;
+
 const recBtn = document.getElementById('recBtn');
 const status = document.getElementById('status');
 const timerEl = document.getElementById('timer');
 const listEl = document.getElementById('list');
 const emptyEl = document.getElementById('empty');
+const groupBarEl = document.getElementById('groupBar');
 
 function fmt(sec) {
   const m = Math.floor(sec / 60);
@@ -208,6 +249,7 @@ function addTake(blob, duration) {
 }
 
 function togglePlay(take) {
+  stopGroupPlayback();
   takes.forEach(t => {
     if (t.id !== take.id && t.playing) { t.audio.pause(); t.audio.currentTime = 0; t.playing = false; }
   });
@@ -233,6 +275,86 @@ function deleteTake(take) {
   take.audio.pause();
   URL.revokeObjectURL(take.url);
   takes = takes.filter(t => t.id !== take.id);
+  const gi = groupOrder.indexOf(take.id);
+  if (gi >= 0) {
+    if (groupPlaying) stopGroupPlayback();
+    groupOrder.splice(gi, 1);
+  }
+  render();
+}
+
+function toggleSelect(take) {
+  const idx = groupOrder.indexOf(take.id);
+  if (idx >= 0) {
+    if (groupPlaying) stopGroupPlayback();
+    groupOrder.splice(idx, 1);
+  } else {
+    groupOrder.push(take.id);
+  }
+  render();
+}
+
+function clearSelection() {
+  stopGroupPlayback();
+  groupOrder = [];
+  render();
+}
+
+function stopGroupPlayback() {
+  if (!groupPlaying) return;
+  const current = takes.find(t => t.id === groupOrder[groupIndex]);
+  if (current) {
+    current.audio.onended = null;
+    current.audio.loop = current.loop;
+    current.audio.pause();
+    current.audio.currentTime = 0;
+  }
+  groupPlaying = false;
+  render();
+}
+
+function playGroupStep() {
+  if (!groupPlaying) return;
+  const take = takes.find(t => t.id === groupOrder[groupIndex]);
+  if (!take) { advanceGroup(); return; }
+  take.audio.loop = false;
+  take.audio.currentTime = 0;
+  take.audio.onended = () => advanceGroup();
+  take.audio.play();
+  render();
+}
+
+function advanceGroup() {
+  if (!groupPlaying) return;
+  const prev = takes.find(t => t.id === groupOrder[groupIndex]);
+  if (prev) { prev.audio.onended = null; prev.audio.loop = prev.loop; }
+  groupIndex++;
+  if (groupIndex >= groupOrder.length) {
+    if (groupLoop) {
+      groupIndex = 0;
+    } else {
+      groupPlaying = false;
+      render();
+      return;
+    }
+  }
+  playGroupStep();
+}
+
+function toggleGroupPlayback() {
+  if (groupPlaying) {
+    stopGroupPlayback();
+    return;
+  }
+  if (groupOrder.length < 2) return;
+  takes.forEach(t => { if (t.playing) { t.audio.pause(); t.audio.currentTime = 0; t.playing = false; } });
+  groupPlaying = true;
+  groupIndex = 0;
+  playGroupStep();
+}
+
+function toggleGroupLoop() {
+  groupLoop = !groupLoop;
   render();
 }
 
@@ -241,8 +363,11 @@ function render() {
   emptyEl.style.display = takes.length ? 'none' : 'block';
   takes.forEach(take => {
     const row = document.createElement('div');
-    row.className = 'take';
+    const groupPos = groupOrder.indexOf(take.id);
+    const isGroupCurrent = groupPlaying && groupOrder[groupIndex] === take.id;
+    row.className = 'take' + (isGroupCurrent ? ' group-active' : '');
     row.innerHTML = `
+      <button class="select-chip ${groupPos >= 0 ? 'on' : ''}">${groupPos >= 0 ? groupPos + 1 : ''}</button>
       <button class="icon-btn play ${take.playing ? 'playing' : ''}">${take.playing ? '⏸' : '▶'}</button>
       <button class="icon-btn loop ${take.loop ? 'on' : ''}">🔁</button>
       <div class="meta">
@@ -251,11 +376,27 @@ function render() {
       </div>
       <button class="icon-btn del">✕</button>
     `;
+    row.querySelector('.select-chip').onclick = () => toggleSelect(take);
     row.querySelector('.play').onclick = () => togglePlay(take);
     row.querySelector('.loop').onclick = () => toggleLoop(take);
     row.querySelector('.del').onclick = () => deleteTake(take);
     listEl.appendChild(row);
   });
+
+  if (groupOrder.length >= 2) {
+    groupBarEl.style.display = 'flex';
+    groupBarEl.innerHTML = `
+      <button class="icon-btn play ${groupPlaying ? 'playing' : ''}">${groupPlaying ? '⏸' : '▶'}</button>
+      <button class="icon-btn loop ${groupLoop ? 'on' : ''}">🔁</button>
+      <div class="glabel">${groupOrder.length}件を順番に再生${groupLoop ? '(ループ)' : ''}</div>
+      <button class="icon-btn del">✕</button>
+    `;
+    groupBarEl.querySelector('.play').onclick = toggleGroupPlayback;
+    groupBarEl.querySelector('.loop').onclick = toggleGroupLoop;
+    groupBarEl.querySelector('.del').onclick = clearSelection;
+  } else {
+    groupBarEl.style.display = 'none';
+  }
 }
 
 recBtn.addEventListener('click', toggleRecording);
