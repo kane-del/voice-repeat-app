@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>リピート録音</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🎙️</text></svg>">
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #0f1115;
+    --card: #1a1d24;
+    --accent: #ff5a5f;
+    --accent-2: #3ddc97;
+    --text: #f2f2f2;
+    --sub: #9aa0aa;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Hiragino Kaku Gothic ProN", sans-serif;
+  }
+  body {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: env(safe-area-inset-top) 16px calc(env(safe-area-inset-bottom) + 16px);
+    min-height: 100%;
+  }
+  h1 {
+    font-size: 18px;
+    font-weight: 600;
+    margin: 20px 0 4px;
+    color: var(--text);
+  }
+  .sub { color: var(--sub); font-size: 13px; margin-bottom: 24px; }
+
+  .rec-area {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 28px;
+  }
+  #recBtn {
+    width: 92px;
+    height: 92px;
+    border-radius: 50%;
+    border: none;
+    background: var(--accent);
+    box-shadow: 0 0 0 6px rgba(255,90,95,0.15);
+    cursor: pointer;
+    position: relative;
+    transition: transform .1s ease;
+  }
+  #recBtn:active { transform: scale(0.94); }
+  #recBtn.recording {
+    background: #333;
+    box-shadow: 0 0 0 6px rgba(255,90,95,0.35);
+    animation: pulse 1.2s infinite;
+  }
+  #recBtn.recording::after {
+    content: "";
+    position: absolute;
+    inset: 30px;
+    background: var(--accent);
+    border-radius: 6px;
+  }
+  @keyframes pulse {
+    0%,100% { box-shadow: 0 0 0 6px rgba(255,90,95,0.25); }
+    50% { box-shadow: 0 0 0 12px rgba(255,90,95,0.1); }
+  }
+  #status { font-size: 14px; color: var(--sub); min-height: 18px; }
+  #timer { font-variant-numeric: tabular-nums; font-size: 15px; color: var(--text); }
+
+  .list {
+    width: 100%;
+    max-width: 440px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .take {
+    background: var(--card);
+    border-radius: 14px;
+    padding: 12px 14px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .take .meta { flex: 1; min-width: 0; }
+  .take .label { font-size: 13px; color: var(--sub); }
+  .take .dur { font-size: 12px; color: var(--sub); }
+  .icon-btn {
+    width: 42px;
+    height: 42px;
+    border-radius: 50%;
+    border: none;
+    background: #2a2e37;
+    color: var(--text);
+    font-size: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .icon-btn.play.playing { background: var(--accent-2); color: #06231a; }
+  .icon-btn.loop.on { background: var(--accent); }
+  .icon-btn.del { background: transparent; color: var(--sub); font-size: 18px; }
+
+  .empty { color: var(--sub); font-size: 13px; text-align: center; margin-top: 20px; }
+</style>
+</head>
+<body>
+
+<h1>🎙️ リピート録音</h1>
+<div class="sub">録音してループ再生 — シャドーイングの自己チェックに</div>
+
+<div class="rec-area">
+  <button id="recBtn"></button>
+  <div id="timer">0:00</div>
+  <div id="status">タップして録音開始</div>
+</div>
+
+<div class="list" id="list"></div>
+<div class="empty" id="empty">まだ録音がありません</div>
+
+<script>
+let mediaRecorder, chunks = [], startTime, timerInterval;
+let takes = [];
+let takeId = 0;
+
+const recBtn = document.getElementById('recBtn');
+const status = document.getElementById('status');
+const timerEl = document.getElementById('timer');
+const listEl = document.getElementById('list');
+const emptyEl = document.getElementById('empty');
+
+function fmt(sec) {
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60).toString().padStart(2, '0');
+  return `${m}:${s}`;
+}
+
+function pickMimeType() {
+  const candidates = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm', 'audio/ogg'];
+  for (const c of candidates) {
+    if (window.MediaRecorder && MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(c)) return c;
+  }
+  return '';
+}
+
+async function toggleRecording() {
+  if (mediaRecorder && mediaRecorder.state === 'recording') {
+    mediaRecorder.stop();
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const mimeType = pickMimeType();
+    mediaRecorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+    chunks = [];
+
+    mediaRecorder.ondataavailable = e => { if (e.data.size > 0) chunks.push(e.data); };
+    mediaRecorder.onstop = () => {
+      const blob = new Blob(chunks, { type: mediaRecorder.mimeType || 'audio/webm' });
+      const duration = (Date.now() - startTime) / 1000;
+      addTake(blob, duration);
+      stream.getTracks().forEach(t => t.stop());
+      clearInterval(timerInterval);
+      timerEl.textContent = '0:00';
+      status.textContent = 'タップして録音開始';
+      recBtn.classList.remove('recording');
+    };
+
+    mediaRecorder.start();
+    startTime = Date.now();
+    recBtn.classList.add('recording');
+    status.textContent = '録音中… もう一度タップで停止';
+    timerInterval = setInterval(() => {
+      timerEl.textContent = fmt((Date.now() - startTime) / 1000);
+    }, 200);
+  } catch (err) {
+    status.textContent = 'マイクにアクセスできませんでした';
+    console.error(err);
+  }
+}
+
+function addTake(blob, duration) {
+  const id = ++takeId;
+  const url = URL.createObjectURL(blob);
+  const audio = new Audio(url);
+  const take = { id, url, audio, duration, loop: false, playing: false, label: `テイク ${takes.length + 1}` };
+  takes.unshift(take);
+
+  audio.addEventListener('ended', () => {
+    if (!take.loop) {
+      take.playing = false;
+      render();
+    }
+  });
+
+  render();
+}
+
+function togglePlay(take) {
+  takes.forEach(t => {
+    if (t.id !== take.id && t.playing) { t.audio.pause(); t.audio.currentTime = 0; t.playing = false; }
+  });
+  if (take.playing) {
+    take.audio.pause();
+    take.audio.currentTime = 0;
+    take.playing = false;
+  } else {
+    take.audio.currentTime = 0;
+    take.audio.play();
+    take.playing = true;
+  }
+  render();
+}
+
+function toggleLoop(take) {
+  take.loop = !take.loop;
+  take.audio.loop = take.loop;
+  render();
+}
+
+function deleteTake(take) {
+  take.audio.pause();
+  URL.revokeObjectURL(take.url);
+  takes = takes.filter(t => t.id !== take.id);
+  render();
+}
+
+function render() {
+  listEl.innerHTML = '';
+  emptyEl.style.display = takes.length ? 'none' : 'block';
+  takes.forEach(take => {
+    const row = document.createElement('div');
+    row.className = 'take';
+    row.innerHTML = `
+      <button class="icon-btn play ${take.playing ? 'playing' : ''}">${take.playing ? '⏸' : '▶'}</button>
+      <button class="icon-btn loop ${take.loop ? 'on' : ''}">🔁</button>
+      <div class="meta">
+        <div class="label">${take.label}</div>
+        <div class="dur">${fmt(take.duration)}</div>
+      </div>
+      <button class="icon-btn del">✕</button>
+    `;
+    row.querySelector('.play').onclick = () => togglePlay(take);
+    row.querySelector('.loop').onclick = () => toggleLoop(take);
+    row.querySelector('.del').onclick = () => deleteTake(take);
+    listEl.appendChild(row);
+  });
+}
+
+recBtn.addEventListener('click', toggleRecording);
+render();
+</script>
+</body>
+</html>
